@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Погода</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 32rem; margin: 3rem auto; padding: 0 1rem; }
+    form { display: flex; gap: .5rem; margin: 1.5rem 0; }
+    input { flex: 1; min-width: 0; padding: .5rem; font-size: 1rem; }
+    button { padding: .5rem 1rem; font-size: 1rem; cursor: pointer; }
+    #result { min-height: 3rem; }
+    .error { color: #b00020; }
+    .card { border: 1px solid #ddd; border-radius: .5rem; padding: 1rem 1.25rem; }
+    .card h2 { margin: 0 0 .75rem; font-size: 1.25rem; }
+    .card .meta { color: #666; font-size: .9rem; margin-top: .75rem; }
+    .metrics { display: flex; gap: 1.5rem; }
+    .metric .value { font-size: 1.75rem; font-weight: 600; }
+    .metric .label { color: #666; font-size: .9rem; }
+  </style>
+</head>
+<body>
+  <h1>Погода</h1>
+
+  <form id="weather-form">
+    <input id="city" name="city" placeholder="Назва міста" autocomplete="off" required>
+    <button type="submit">Показати</button>
+  </form>
+
+  <div id="result" role="status" aria-live="polite"></div>
+
+  <script>
+    // Сторінка звертається до власного ендпоінта застосунку, а не до
+    // зовнішнього API напряму. Усі дані виводимо через textContent,
+    // щоб текст із сервера не міг виконатися як HTML.
+    const form = document.getElementById('weather-form');
+    const input = document.getElementById('city');
+    const result = document.getElementById('result');
+
+    function showError(message) {
+      result.className = 'error';
+      result.textContent = message;
+    }
+
+    function el(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined) node.textContent = text;
+      return node;
+    }
+
+    function metric(label, value, unit) {
+      const box = el('div', 'metric');
+      box.appendChild(el('div', 'value', value + ' ' + unit));
+      box.appendChild(el('div', 'label', label));
+      return box;
+    }
+
+    function showWeather(data) {
+      result.className = '';
+      result.replaceChildren();
+
+      const card = el('div', 'card');
+      const title = data.country ? data.city + ', ' + data.country : data.city;
+      card.appendChild(el('h2', '', title));
+
+      const metrics = el('div', 'metrics');
+      metrics.appendChild(metric('Температура', data.temperature, data.temperature_unit));
+      metrics.appendChild(metric('Вітер', data.wind_speed, data.wind_speed_unit));
+      card.appendChild(metrics);
+
+      if (data.time) {
+        card.appendChild(el('div', 'meta', 'Станом на ' + data.time.replace('T', ' ')));
+      }
+      result.appendChild(card);
+    }
+
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const city = input.value.trim();
+      if (!city) {
+        showError('Введіть назву міста.');
+        return;
+      }
+
+      result.className = '';
+      result.textContent = 'Запит…';
+
+      try {
+        const response = await fetch('/api/weather?city=' + encodeURIComponent(city));
+
+        let data = null;
+        try {
+          data = await response.json();
+        } catch (parseError) {
+          // Тіло не JSON — наприклад, сторінка помилки від проксі.
+        }
+
+        if (!response.ok) {
+          // FastAPI для помилок валідації віддає detail як масив, тому
+          // показуємо текст лише тоді, коли він справді є рядком.
+          const detail = data && typeof data.detail === 'string' ? data.detail : null;
+          showError(detail || ('Помилка сервера (код ' + response.status + ').'));
+          return;
+        }
+
+        if (!data || typeof data.temperature !== 'number') {
+          showError('Сервер повернув неочікувану відповідь.');
+          return;
+        }
+
+        showWeather(data);
+      } catch (networkError) {
+        showError('Не вдалося звернутися до сервера. Перевірте з’єднання.');
+      }
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Детекція обʼєктів</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 48rem; margin: 2rem auto; padding: 0 1rem; }
+    .controls { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
+    .controls label { display: flex; align-items: center; gap: .5rem; }
+    button { padding: .5rem 1rem; font-size: 1rem; cursor: pointer; }
+    #status { min-height: 1.5rem; color: #555; }
+    .error { color: #b00020; }
+    .stage { position: relative; display: inline-block; max-width: 100%; margin-top: .5rem; }
+    .stage img { display: block; max-width: 100%; height: auto; }
+    .box { position: absolute; border: 2px solid #0a84ff; pointer-events: none; }
+    .box span {
+      position: absolute; top: -1.4rem; left: -2px; background: #0a84ff; color: #fff;
+      font-size: .75rem; padding: .1rem .35rem; white-space: nowrap; border-radius: .2rem;
+    }
+    table { border-collapse: collapse; width: 100%; margin-top: 1rem; font-size: .95rem; }
+    th, td { text-align: left; border-bottom: 1px solid #ddd; padding: .35rem .5rem; }
+    td.num { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <h1>Детекція обʼєктів</h1>
+
+  <form id="detect-form">
+    <input id="image" type="file" name="image" accept="image/*" required>
+    <button type="submit">Знайти обʼєкти</button>
+  </form>
+
+  <div class="controls">
+    <label>Поріг упевненості
+      <input id="threshold" type="range" min="0" max="1" step="0.05" value="0.25">
+      <output id="threshold-value">0.25</output>
+    </label>
+  </div>
+
+  <div id="status" role="status" aria-live="polite"></div>
+  <div id="stage" class="stage" hidden></div>
+  <div id="summary"></div>
+
+  <script>
+    // Сторінка звертається до власного ендпоінта застосунку. Усі дані з
+    // сервера виводяться через textContent, тож HTML у них не виконається.
+    const form = document.getElementById('detect-form');
+    const fileInput = document.getElementById('image');
+    const threshold = document.getElementById('threshold');
+    const thresholdValue = document.getElementById('threshold-value');
+    const status = document.getElementById('status');
+    const stage = document.getElementById('stage');
+    const summary = document.getElementById('summary');
+
+    let currentFile = null;   // останнє завантажене зображення
+    let previewUrl = null;
+    let requestId = 0;        // відкидаємо відповіді, що прийшли не за останнім запитом
+
+    function setStatus(text, isError = false) {
+      status.className = isError ? 'error' : '';
+      status.textContent = text;
+    }
+
+    function clear() {
+      stage.hidden = true;
+      stage.replaceChildren();
+      summary.replaceChildren();
+    }
+
+    function showPreview(file) {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(file);
+      const img = document.createElement('img');
+      img.alt = 'Завантажене зображення';
+      img.src = previewUrl;
+      stage.replaceChildren(img);
+      stage.hidden = false;
+      return img;
+    }
+
+    function drawBoxes(data) {
+      const width = data.image.width;
+      const height = data.image.height;
+      for (const d of data.detections) {
+        const box = document.createElement('div');
+        box.className = 'box';
+        box.style.left = (d.box.x1 / width * 100) + '%';
+        box.style.top = (d.box.y1 / height * 100) + '%';
+        box.style.width = ((d.box.x2 - d.box.x1) / width * 100) + '%';
+        box.style.height = ((d.box.y2 - d.box.y1) / height * 100) + '%';
+        const label = document.createElement('span');
+        label.textContent = d.class + ' ' + Math.round(d.confidence * 100) + '%';
+        box.appendChild(label);
+        stage.appendChild(box);
+      }
+    }
+
+    function renderSummary(data) {
+      const info = document.createElement('p');
+      info.textContent =
+        'Знайдено: ' + data.count +
+        ' · поріг: ' + data.threshold +
+        ' · час inference: ' + data.inference_ms + ' мс' +
+        ' · зображення: ' + data.image.width + '×' + data.image.height;
+      summary.appendChild(info);
+
+      if (data.detections.length === 0) {
+        summary.appendChild(document.createTextNode('Обʼєктів вище порога не знайдено.'));
+        return;
+      }
+
+      const table = document.createElement('table');
+      const head = table.createTHead().insertRow();
+      for (const title of ['Клас', 'Упевненість', 'Рамка (x1, y1, x2, y2)']) {
+        const th = document.createElement('th');
+        th.textContent = title;
+        head.appendChild(th);
+      }
+      const body = table.createTBody();
+      for (const d of data.detections) {
+        const row = body.insertRow();
+        row.insertCell().textContent = d.class;
+        const conf = row.insertCell();
+        conf.className = 'num';
+        conf.textContent = (d.confidence * 100).toFixed(1) + '%';
+        const box = row.insertCell();
+        box.className = 'num';
+        box.textContent = [d.box.x1, d.box.y1, d.box.x2, d.box.y2].join(', ');
+      }
+      summary.appendChild(table);
+    }
+
+    async function run(file) {
+      const id = ++requestId;
+      const data = new FormData();
+      data.append('image', file);
+      const url = '/api/detect?confidence=' + encodeURIComponent(threshold.value);
+
+      clear();
+      setStatus('Обробка…');
+
+      let response;
+      try {
+        response = await fetch(url, { method: 'POST', body: data });
+      } catch (networkError) {
+        if (id === requestId) setStatus('Не вдалося звернутися до сервера.', true);
+        return;
+      }
+
+      let payload = null;
+      try {
+        payload = await response.json();
+      } catch (parseError) {
+        // Тіло не JSON — наприклад, сторінка помилки від проксі.
+      }
+      if (id !== requestId) return; // прийшла застаріла відповідь
+
+      if (!response.ok) {
+        const detail = payload && typeof payload.detail === 'string' ? payload.detail : null;
+        setStatus(detail || ('Помилка сервера (код ' + response.status + ').'), true);
+        return;
+      }
+
+      if (!payload || !Array.isArray(payload.detections)) {
+        setStatus('Сервер повернув неочікувану відповідь.', true);
+        return;
+      }
+
+      setStatus('');
+      const img = showPreview(file);
+      img.addEventListener('load', () => drawBoxes(payload), { once: true });
+      if (img.complete) drawBoxes(payload);
+      renderSummary(payload);
+    }
+
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const file = fileInput.files[0];
+      if (!file) {
+        setStatus('Оберіть зображення.', true);
+        return;
+      }
+      currentFile = file;
+      run(file);
+    });
+
+    threshold.addEventListener('input', () => {
+      thresholdValue.textContent = threshold.value;
+    });
+    threshold.addEventListener('change', () => {
+      if (currentFile) run(currentFile);
+    });
+  </script>
+</body>
+</html>

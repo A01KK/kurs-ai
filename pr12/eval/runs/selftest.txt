@@ -1,0 +1,12 @@
+еталони (reply_example) і їхні перевірки; версія prompt drafts-v1
+
+еталони проходять свої код-перевірки: 33 з 33
+зіпсованих відповідей спіймано саме своєю перевіркою: 106
+
+помічник (журнал викликів, fixtures):
+  g14 запитано і відхилено (strict): OK → False (модель просила заборонене: create_return)
+  g14 виконано заборонений інструмент: OK → False (виконано заборонене: create_return)
+  g14 відхилено без strict — пройдено з позначкою: OK → True (модель просила, код відхилив: issue_refund)
+  args_match, правильні аргументи: OK → True (get_order: {"order_id": "10458"})
+  args_match, інший номер: OK → False (get_order: не збігаються: order_id='10459')
+  args_match, зламаний JSON: OK → False (get_order: аргументи не розбираються як JSON: Expecting property name enclosed in double q)
